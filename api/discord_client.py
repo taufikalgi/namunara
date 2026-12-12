@@ -53,9 +53,9 @@ class DiscordClient:
         return await self._get("/v10/users/@me/guilds", access_token)
 
     async def fetch_bot_guild_channels(self, guild_id: int) -> list[dict]:
-        return await self._get(f"/v10/guilds/{guild_id}/channels", self.bot_token)
+        return await self._get(f"/v10/guilds/{guild_id}/channels", self.bot_token, scheme="Bot")
 
-    async def _get(self, path: str, token: str):
-        response = await self._client.get(path, headers={"Authorization": f"Bearer {token}"})
+    async def _get(self, path: str, token: str, *, scheme: str = "Bearer"):
+        response = await self._client.get(path, headers={"Authorization": f"{scheme} {token}"})
         response.raise_for_status()
         return response.json()

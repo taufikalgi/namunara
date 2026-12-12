@@ -116,6 +116,29 @@ def test_permission_bits_accept_administrator_and_manage_guild():
     assert not has_manage_permission("not-a-number")
 
 
+async def test_bot_and_user_endpoints_use_their_own_auth_schemes():
+    with respx.mock(assert_all_called=True) as router:
+        channels = router.get("https://discord.com/api/v10/guilds/100/channels").mock(
+            return_value=httpx.Response(200, json=[])
+        )
+        user = router.get("https://discord.com/api/v10/users/@me").mock(
+            return_value=httpx.Response(200, json={"id": "123"})
+        )
+        async with httpx.AsyncClient(base_url="https://discord.com/api") as client:
+            discord = DiscordClient(
+                bot_token="bot-token",
+                client_id="client-id",
+                client_secret="client-secret",
+                redirect_uri="http://localhost/callback",
+                http_client=client,
+            )
+            assert await discord.fetch_bot_guild_channels(100) == []
+            assert await discord.fetch_user("user-token") == {"id": "123"}
+
+    assert channels.calls[0].request.headers["Authorization"] == "Bot bot-token"
+    assert user.calls[0].request.headers["Authorization"] == "Bearer user-token"
+
+
 async def test_health_and_readiness(api):
     client, _, _ = api
 
