@@ -443,7 +443,7 @@ class TranslationCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message_delete(self, message: discord.Message):
-        if message.guild is None or message.author.bot:
+        if message.guild is None:
             return
         mappings = await self._mapping_refs(message.id)
         if mappings:

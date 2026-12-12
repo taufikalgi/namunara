@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -142,6 +142,73 @@ async def run_spawned(cog):
     for spawned in cog.spawned:
         await spawned
     cog.spawned.clear()
+
+
+class FakeSession:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return False
+
+
+async def test_original_delete_uses_the_mapping_lookup_even_for_a_webhook_author():
+    cog, _ = make_cog([])
+    cog._delete_translations = AsyncMock()
+    message = SimpleNamespace(
+        id=10, guild=SimpleNamespace(id=100), author=SimpleNamespace(bot=True)
+    )
+
+    with (
+        patch("cogs.translation_cog.async_session", FakeSession),
+        patch(
+            "cogs.translation_cog.message_mapping_repository.get_mappings_by_message_id",
+            AsyncMock(return_value=[SimpleNamespace(**row) for row in MAPPINGS]),
+        ) as lookup,
+    ):
+        await cog.on_message_delete(message)
+
+    assert lookup.await_args.args[1] == 10
+    cog._delete_translations.assert_awaited_once()
+    assert cog._delete_translations.await_args.args[0] == MAPPINGS
+    assert cog._delete_translations.await_args.args[1] == [10]
+
+
+async def test_translated_delete_uses_its_own_mapping_group():
+    cog, _ = make_cog([])
+    cog._delete_translations = AsyncMock()
+    message = SimpleNamespace(
+        id=11, guild=SimpleNamespace(id=100), author=SimpleNamespace(bot=True)
+    )
+
+    with (
+        patch("cogs.translation_cog.async_session", FakeSession),
+        patch(
+            "cogs.translation_cog.message_mapping_repository.get_mappings_by_message_id",
+            AsyncMock(return_value=[SimpleNamespace(**row) for row in MAPPINGS]),
+        ) as lookup,
+    ):
+        await cog.on_message_delete(message)
+
+    assert lookup.await_args.args[1] == 11
+    cog._delete_translations.assert_awaited_once()
+    assert cog._delete_translations.await_args.args[1] == [11]
+
+
+async def test_delete_still_ignores_direct_messages():
+    cog, _ = make_cog([])
+    cog._delete_translations = AsyncMock()
+
+    with patch(
+        "cogs.translation_cog.message_mapping_repository.get_mappings_by_message_id",
+        AsyncMock(),
+    ) as lookup:
+        await cog.on_message_delete(
+            SimpleNamespace(id=10, guild=None, author=SimpleNamespace(bot=False))
+        )
+
+    lookup.assert_not_called()
+    cog._delete_translations.assert_not_called()
 
 
 async def test_reaction_add_on_translation_mirrors_to_original_and_sibling():
