@@ -27,10 +27,6 @@ async def get_translation_channel_by_guild_id(session: AsyncSession, guild_id: i
     return result.scalars().all()
 
 
-async def get_translation_channel_by_id(session: AsyncSession, channel_id: int):
-    return await session.get(TranslationChannelModel, channel_id)
-
-
 async def delete_translation_channel(session: AsyncSession, channel_id: int) -> None:
     channel = await session.get(TranslationChannelModel, channel_id)
     if channel is not None:

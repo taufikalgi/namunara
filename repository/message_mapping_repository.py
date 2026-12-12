@@ -4,11 +4,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from models import MessageMappingModel
 
 
-async def add_translation(session: AsyncSession, new_mapping: MessageMappingModel) -> None:
-    session.add(new_mapping)
-    await session.flush()
-
-
 async def get_mappings_by_original_message_id(
     session: AsyncSession, original_message_id: int
 ):
@@ -30,17 +25,6 @@ async def get_mapping_by_original_and_channel(
         )
     )
     return result.scalar_one_or_none()
-
-
-async def get_mappings_by_translated_message_id(
-    session: AsyncSession, translated_message_id: int
-):
-    result = await session.execute(
-        select(MessageMappingModel).where(
-            MessageMappingModel.translated_message_id == translated_message_id
-        )
-    )
-    return result.scalars().all()
 
 
 async def get_mappings_by_message_id(session: AsyncSession, message_id: int):
