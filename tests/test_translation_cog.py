@@ -206,6 +206,42 @@ async def test_bot_reaction_events_are_ignored():
     assert sibling.added == [] and sibling.removed == []
 
 
+async def test_reaction_removal_clears_the_bot_reaction_at_the_event_message():
+    source = FakeMessage(11, reaction_users=[99])
+    original = FakeMessage(10)
+    sibling = FakeMessage(12)
+    channels = {
+        1: FakeChannel(1, original),
+        2: FakeChannel(2, source),
+        3: FakeChannel(3, sibling),
+    }
+    cog = make_reaction_cog(channels)
+
+    await cog._mirror_reaction_removal(SimpleNamespace(message=source, emoji="👍"))
+
+    assert source.removed == [("👍", "bot-member")]
+    assert original.removed == [("👍", "bot-member")]
+    assert sibling.removed == [("👍", "bot-member")]
+
+
+async def test_reaction_removal_keeps_the_mirror_when_a_human_still_reacted():
+    source = FakeMessage(11, reaction_users=[99, 5])
+    original = FakeMessage(10)
+    sibling = FakeMessage(12)
+    channels = {
+        1: FakeChannel(1, original),
+        2: FakeChannel(2, source),
+        3: FakeChannel(3, sibling),
+    }
+    cog = make_reaction_cog(channels)
+
+    await cog._mirror_reaction_removal(SimpleNamespace(message=source, emoji="👍"))
+
+    assert source.removed == []
+    assert original.removed == []
+    assert sibling.removed == []
+
+
 async def test_clear_events_from_own_mirrored_removals_do_not_sync_again():
     source = FakeMessage(11)
     original = FakeMessage(10)

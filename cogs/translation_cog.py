@@ -504,6 +504,11 @@ class TranslationCog(commands.Cog):
         )
         users = [user async for user in found.users()] if found is not None else []
         if should_remove_reaction([user.id for user in users], self.bot.user.id):
+            self._suppress_removal(message.id, reaction.emoji)
+            try:
+                await message.remove_reaction(reaction.emoji, channel.guild.me)
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
+                logging.info("Cannot remove own reaction from message %s: %s", message.id, exc)
             await self._apply_reactions(message.id, reaction.emoji, remove=True)
 
     @commands.Cog.listener()
