@@ -1,6 +1,9 @@
+from dotenv import load_dotenv
+
+load_dotenv()
+
 from contextlib import asynccontextmanager
 
-from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,8 +13,6 @@ from api.deps import get_session
 from api.discord_client import DiscordClient
 from api.routes import router as api_router
 from api.settings import Settings
-
-load_dotenv()
 
 settings = Settings()
 
