@@ -130,7 +130,7 @@ class TranslationCog(commands.Cog):
             parsed = parse_reply_translation(json.loads(response))
             if parsed is not None:
                 return parsed
-        except (ValueError, TypeError) as exc:
+        except ValueError as exc:
             logging.warning("Reply translation was not structured, using fallback: %s", exc)
         return {
             "quote": await self._translate(parent_text, language) if parent_text else "",
@@ -156,7 +156,7 @@ class TranslationCog(commands.Cog):
             return None
         try:
             parent = await message.channel.fetch_message(message.reference.message_id)
-        except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
+        except discord.HTTPException as exc:
             logging.info("Referenced message unavailable: %s", exc)
             return None
         return {
@@ -254,7 +254,7 @@ class TranslationCog(commands.Cog):
                 allowed_mentions=allowed_mentions,
                 wait=True,
             )
-        except (discord.Forbidden, discord.HTTPException) as exc:
+        except discord.HTTPException as exc:
             logging.warning("Webhook fallback in channel %s: %s", channel_id, exc)
             fallback_content = f"**{message.author.display_name}**"
             if content:
@@ -310,7 +310,7 @@ class TranslationCog(commands.Cog):
                     await message.remove_reaction(emoji, channel.guild.me)
                 else:
                     await message.add_reaction(emoji)
-            except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
+            except discord.HTTPException as exc:
                 logging.warning("Cannot mirror emoji %s on message %s: %s", emoji, target["message_id"], exc)
 
     async def _copy_reactions(self, original_id: int, translated_id: int, guild_id: int) -> None:
@@ -338,13 +338,13 @@ class TranslationCog(commands.Cog):
         try:
             original = await original_channel.fetch_message(original_id)
             translated = await translated_channel.fetch_message(translated_id)
-        except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
+        except discord.HTTPException as exc:
             logging.info("Cannot copy reactions: %s", exc)
             return
         for reaction in original.reactions:
             try:
                 await translated.add_reaction(reaction.emoji)
-            except (discord.Forbidden, discord.HTTPException) as exc:
+            except discord.HTTPException as exc:
                 logging.warning("Cannot add emoji %s to translated message: %s", reaction.emoji, exc)
 
     @commands.Cog.listener()
@@ -352,8 +352,6 @@ class TranslationCog(commands.Cog):
         if not self._should_process(message):
             return
         guild = message.guild
-        if guild is None:
-            return
         async with async_session() as session:
             rows = await translation_channel_repository.get_translation_channel_by_guild_id(
                 session, guild.id
@@ -420,7 +418,7 @@ class TranslationCog(commands.Cog):
                 try:
                     webhook = await self._webhook_for(channel, after.guild)
                     await webhook.edit_message(mapping.translated_message_id, content=content)
-                except (discord.Forbidden, discord.HTTPException):
+                except discord.HTTPException:
                     edited = await channel.fetch_message(mapping.translated_message_id)
                     await edited.edit(content=content)
             except Exception as exc:
@@ -431,7 +429,7 @@ class TranslationCog(commands.Cog):
         by_id = {mapping["id"]: mapping for mapping in mappings}
         for mapping_id in plan["mapping_ids"]:
             mapping = by_id.get(mapping_id)
-            if mapping is None or mapping["translated_message_id"] not in plan["translated_message_ids"]:
+            if mapping["translated_message_id"] not in plan["translated_message_ids"]:
                 continue
             channel = self.bot.get_channel(mapping["translation_channel_id"])
             if not isinstance(channel, discord.TextChannel):
@@ -471,7 +469,7 @@ class TranslationCog(commands.Cog):
             }
             for row in rows
         ]
-        if mappings and guild is not None:
+        if mappings:
             await self._delete_translations(mappings, ids, guild)
 
     @commands.Cog.listener()
@@ -499,7 +497,7 @@ class TranslationCog(commands.Cog):
         channel = reaction.message.channel
         try:
             message = await channel.fetch_message(reaction.message.id)
-        except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
+        except discord.HTTPException as exc:
             logging.info("Cannot fetch message for reaction removal: %s", exc)
             return
         found = next(
@@ -511,7 +509,7 @@ class TranslationCog(commands.Cog):
             self._suppress_removal(message.id, reaction.emoji)
             try:
                 await message.remove_reaction(reaction.emoji, channel.guild.me)
-            except (discord.NotFound, discord.Forbidden, discord.HTTPException) as exc:
+            except discord.HTTPException as exc:
                 logging.info("Cannot remove own reaction from message %s: %s", message.id, exc)
             await self._apply_reactions(message.id, reaction.emoji, remove=True)
 
