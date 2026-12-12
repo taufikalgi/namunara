@@ -94,6 +94,17 @@ def plan_reply(parent: ParentMessage | None) -> ReplyPlan:
     }
 
 
+def build_reply_content(parent: ParentMessage | None, translation: ReplyTranslation) -> str:
+    if parent is None:
+        return plan_reply(None)["quote_prefix"] + translation["reply"]
+    quote = translation["quote"][:QUOTE_LIMIT]
+    link = (
+        f"https://discord.com/channels/{parent['guild_id']}/"
+        f"{parent['channel_id']}/{parent['id']}"
+    )
+    return f"> **{parent['author_name']}** [original]({link})\n> {quote}\n\n{translation['reply']}"
+
+
 def parse_reply_translation(payload: object) -> ReplyTranslation | None:
     if not isinstance(payload, dict):
         return None

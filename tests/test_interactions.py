@@ -1,4 +1,5 @@
 from services.interactions import (
+    build_reply_content,
     can_use_webhook,
     parse_reply_translation,
     plan_attachments,
@@ -94,6 +95,31 @@ def test_missing_parent_gets_a_short_note():
     assert not plan["has_parent"]
     assert plan["parent_text"] == ""
     assert "no longer available" in plan["quote_prefix"]
+
+
+def test_reply_content_uses_translated_quote_with_author_and_link():
+    translation = {"quote": "translated parent", "reply": "translated reply"}
+
+    content = build_reply_content(PARENT, translation)
+
+    assert content == (
+        "> **Mina** [original](https://discord.com/channels/100/1/10)\n"
+        "> translated parent\n\ntranslated reply"
+    )
+
+
+def test_reply_content_truncates_the_translated_quote():
+    content = build_reply_content(PARENT, {"quote": "q" * 700, "reply": "r"})
+
+    assert "\n> " + "q" * 500 + "\n\nr" in content
+    assert "q" * 501 not in content
+
+
+def test_missing_parent_reply_content_uses_the_short_note():
+    content = build_reply_content(None, {"quote": "", "reply": "translated"})
+
+    assert content.endswith("translated")
+    assert "no longer available" in content
 
 
 def test_structured_reply_translation_is_parsed():
