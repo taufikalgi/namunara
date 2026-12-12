@@ -29,7 +29,7 @@ def _cookie_options(settings: Settings, max_age: int) -> dict:
 
 
 @router.get("/auth/discord")
-async def discord_login(request: Request, settings: Settings = Depends(get_settings)):
+async def discord_login(settings: Settings = Depends(get_settings)):
     state = secrets.token_urlsafe(32)
     query = urlencode(
         {

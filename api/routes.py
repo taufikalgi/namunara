@@ -139,7 +139,7 @@ def _channel_dict(channel: dict, categories: dict[str, str], language: str | Non
         "name": channel["name"],
         "position": channel.get("position", 0),
         "category_id": category_id,
-        "category_name": categories.get(category_id) if category_id else None,
+        "category_name": categories.get(category_id),
         "language": language,
     }
 
