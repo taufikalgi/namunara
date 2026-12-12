@@ -23,7 +23,7 @@ Copy `.env.example` to `.env` and set real values. Entrypoints load `.env`; repo
 
 ## Verification
 
-`ruff check .` and `pytest` run in CI. Migration checks need a scratch database. Live Discord login and translation need a test guild and credentials and are reported as blocked when unavailable.
+`ruff check .` and `pytest` run in CI. Migration checks need a scratch database. Live verification needs a test guild and a real OpenCode key and is reported as blocked until they exist. The live bot run must cover the reply quote, reaction add and remove on both sides, edit, delete, attachment, sticker, and webhook fallback cases. Unit tests and mocks cover these cases only offline.
 
 ## Risky paths
 
