@@ -1,38 +1,34 @@
-from models import TranslationChannelModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from models import TranslationChannelModel
 
-async def add_translation_channel(
-    session: AsyncSession, new_translation_channel: TranslationChannelModel
-):
-    session.add(new_translation_channel)
-    await session.commit()
+
+async def upsert_translation_channel(
+    session: AsyncSession, channel_id: int, guild_id: int, language: str
+) -> TranslationChannelModel:
+    channel = await session.get(TranslationChannelModel, channel_id)
+    if channel is None:
+        channel = TranslationChannelModel(
+            id=channel_id, guild_id=guild_id, language=language
+        )
+        session.add(channel)
+    else:
+        channel.guild_id = guild_id
+        channel.language = language
+    await session.flush()
+    return channel
 
 
 async def get_translation_channel_by_guild_id(session: AsyncSession, guild_id: int):
-    try:
-        result = await session.execute(
-            select(TranslationChannelModel).where(
-                TranslationChannelModel.guild_id == guild_id
-            )
-        )
-        return result.scalars().all()
-
-    except Exception as e:
-        print(f"Error fetching translations channels for guild {guild_id}: {e}")
-        return []
+    result = await session.execute(
+        select(TranslationChannelModel).where(TranslationChannelModel.guild_id == guild_id)
+    )
+    return result.scalars().all()
 
 
-async def get_id_by_channel_id(session: AsyncSession, channel_id: int):
-    try:
-        result = await session.execute(
-            select(TranslationChannelModel.id).where(
-                TranslationChannelModel.channel_id == channel_id
-            )
-        )
-        return result.scalars().first()
-
-    except Exception as e:
-        print(f"Error fetching translation channel for channel_id {channel_id}: {e}")
-        return None
+async def delete_translation_channel(session: AsyncSession, channel_id: int) -> None:
+    channel = await session.get(TranslationChannelModel, channel_id)
+    if channel is not None:
+        await session.delete(channel)
+        await session.flush()
