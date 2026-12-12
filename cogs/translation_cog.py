@@ -1,13 +1,14 @@
+import discord
 from discord import app_commands
 from discord.ext import commands
+
 from models import GuildModel, MessageMappingModel, TranslationChannelModel
-from repository.db import async_session
 from repository import (
     guild_repository,
     message_mapping_repository,
     translation_channel_repository,
 )
-import discord
+from repository.db import async_session
 
 
 class TranslationCog(commands.Cog):
@@ -51,7 +52,10 @@ class TranslationCog(commands.Cog):
             messages=[
                 {
                     "role": "system",
-                    "content": f"You are a translation engine. Translate text into {target_language}. Do not add commentary.",
+                    "content": (
+                        "You are a translation engine. "
+                        f"Translate text into {target_language}. Do not add commentary."
+                    ),
                 },
                 {"role": "user", "content": text},
             ],
@@ -121,7 +125,7 @@ class TranslationCog(commands.Cog):
         print(f"Source channel: {src_channel}")
         for target_channel in translation_channel_list:
             if target_channel.id == src_channel:
-                print(f"  -> Skipping (same as source)")
+                print("  -> Skipping (same as source)")
                 continue
 
             print(f"  -> Processing translation to {target_channel.id}")
@@ -139,17 +143,20 @@ class TranslationCog(commands.Cog):
                     try:
                         async with async_session() as session:
                             async with session.begin():
-                                translated_ref_message = await message_mapping_repository.get_translated_message_by_original_message_id_and_translation_channel_id(
-                                    session=session,
-                                    original_message_id=ref_message.id,
-                                    translation_channel_id=target_channel.id,
+                                translated_ref_message = (
+                                    await message_mapping_repository.get_translated_message_by_original_message_id_and_translation_channel_id(  # noqa: E501
+                                        session=session,
+                                        original_message_id=ref_message.id,
+                                        translation_channel_id=target_channel.id,
+                                    )
                                 )
                                 if (
                                     translated_ref_message
                                     and translated_ref_message.translated_message_id
                                 ):
                                     print(
-                                        f"  -> Found translated reference message id: {translated_ref_message.translated_message_id}"
+                                        "  -> Found translated reference message id: "
+                                        f"{translated_ref_message.translated_message_id}"
                                     )
                                     reference_link = ""
                                     if (

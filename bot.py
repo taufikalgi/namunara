@@ -1,52 +1,52 @@
-from discord.ext import commands
-from openai import OpenAI
 import asyncio
-import discord
+import logging
 import os
 
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+import discord
+from discord.ext import commands
+from dotenv import load_dotenv
+from openai import AsyncOpenAI
+
+load_dotenv()
+
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
+OPENCODE_API_KEY = os.getenv("OPENCODE_API_KEY")
+OPENCODE_BASE_URL = os.getenv("OPENCODE_BASE_URL")
+OPENCODE_MODEL = os.getenv("OPENCODE_MODEL", "deepseek-v4.1-flash")
+DATABASE_URL = os.getenv("DATABASE_URL")
+
+EXTENSIONS = ["cogs.translation_cog", "cogs.guild_cog"]
 
 intents = discord.Intents.default()
 intents.message_content = True
 bot = commands.Bot(command_prefix="!", intents=intents)
 
-client = OpenAI(api_key=OPENAI_API_KEY)
-
 
 @bot.event
 async def on_ready():
-    try:
-        synced = await bot.tree.sync()
-        print(f"Synced {len(synced)} command(s)")
-
-    except Exception as e:
-        print(f"Failed to sync commands: {e}")
-
-    print(f"Logged in as {bot.user}")
+    synced = await bot.tree.sync()
+    logging.info("Synced %d command(s). Logged in as %s", len(synced), bot.user)
 
 
 async def main():
-    bot.openai_client = OpenAI(api_key=OPENAI_API_KEY)
+    bot.openai_client = AsyncOpenAI(api_key=OPENCODE_API_KEY, base_url=OPENCODE_BASE_URL)
+    bot.opencode_model = OPENCODE_MODEL
 
-    extensions = [
-        "cogs.translation_cog",
-        "cogs.guild_cog",
-    ]
+    for ext in EXTENSIONS:
+        await bot.load_extension(ext)
+        logging.info("Loaded extension %s", ext)
 
-    for ext in extensions:
-        try:
-            await bot.load_extension(ext)
-            print(f"Loaded extension {ext}")
-        except Exception as e:
-            print(f"Failed to load {ext}: {e}")
     await bot.start(DISCORD_TOKEN)
 
 
 if __name__ == "__main__":
-    if not DISCORD_TOKEN or not OPENAI_API_KEY:
-        raise ValueError(
-            "Missing DISCORD_TOKEN or OPENAI_API_KEY in environment variables"
-        )
-
+    logging.basicConfig(level=logging.INFO)
+    required = {
+        "DISCORD_TOKEN": DISCORD_TOKEN,
+        "OPENCODE_API_KEY": OPENCODE_API_KEY,
+        "DATABASE_URL": DATABASE_URL,
+    }
+    missing = [name for name, value in required.items() if not value]
+    if missing:
+        raise SystemExit(f"Missing environment variables: {', '.join(missing)}")
     asyncio.run(main())

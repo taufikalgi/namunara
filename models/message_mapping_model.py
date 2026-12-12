@@ -1,7 +1,13 @@
 from datetime import datetime
-from sqlalchemy import ForeignKey, BigInteger, Integer, func, DateTime
+from typing import TYPE_CHECKING
+
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+
 from .base import Base
+
+if TYPE_CHECKING:
+    from .translation_channel_model import TranslationChannelModel
 
 
 class MessageMappingModel(Base):

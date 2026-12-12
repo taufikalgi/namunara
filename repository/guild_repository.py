@@ -1,6 +1,7 @@
-from models import GuildModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from models import GuildModel
 
 
 async def add_guild(session: AsyncSession, new_guild: GuildModel):
