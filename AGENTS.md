@@ -1,6 +1,6 @@
 # Namunara backend
 
-This project follows the workspace process in [`../readme/CONVENTIONS.md`](../readme/CONVENTIONS.md). There are no deviations.
+This project follows the workspace process in [`../readme/CONVENTIONS.md`](../readme/CONVENTIONS.md). There are no deviations. Deployment steps live in [`../readme/DEPLOYMENT.md`](../readme/DEPLOYMENT.md).
 
 ## Stack
 
@@ -19,7 +19,9 @@ Run these from this directory.
 
 ## Configuration
 
-Copy `.env.example` to `.env` and set real values. Entrypoints load `.env`; repository modules never do.
+Copy `.env.example` to `.env` and set real values. Entrypoints load `.env`; repository modules never do. Live OAuth requires `DISCORD_CLIENT_SECRET`.
+
+The public repository still has no branch protection, secret scanning, or dependency alerts. The owner must enable all three on the host.
 
 ## Verification
 
