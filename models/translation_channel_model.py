@@ -17,7 +17,7 @@ class TranslationChannelModel(Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     language: Mapped[str] = mapped_column(String)
 
-    guild_id: Mapped[int] = mapped_column(ForeignKey("guilds.id"))
+    guild_id: Mapped[int] = mapped_column(ForeignKey("guilds.id"), index=True)
     guild: Mapped["GuildModel"] = relationship(
         "GuildModel", back_populates="translation_channels"
     )
