@@ -1,6 +1,7 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import discord
 import httpx
 import pytest
 from openai import APIStatusError, APITimeoutError
@@ -150,6 +151,12 @@ class FakeSession:
 
     async def __aexit__(self, *args):
         return False
+
+    def add(self, *args):
+        pass
+
+    async def commit(self):
+        pass
 
 
 async def test_unreadable_attachment_does_not_stop_the_message():
@@ -398,3 +405,102 @@ async def test_translation_does_not_retry_a_client_error():
     with pytest.raises(APIStatusError):
         await cog._translate("hello", "Japanese")
     assert len(completions.calls) == 1
+
+
+MANAGE_WEBHOOKS = 1 << 29
+
+
+def make_delivery_channel(permissions):
+    channel = MagicMock(spec=discord.TextChannel)
+    channel.id = 2
+    channel.guild = SimpleNamespace(
+        id=100,
+        me="bot-member",
+        get_channel=lambda channel_id: channel,
+    )
+    channel.permissions_for.return_value = SimpleNamespace(value=permissions)
+    channel.send = AsyncMock(return_value=SimpleNamespace(id=500))
+    return channel
+
+
+def make_delivery_message():
+    return SimpleNamespace(
+        id=10,
+        channel=SimpleNamespace(id=1),
+        guild=SimpleNamespace(id=100),
+        author=SimpleNamespace(
+            display_name="Mina", display_avatar=SimpleNamespace(url="avatar")
+        ),
+    )
+
+
+async def deliver(cog, channel):
+    await cog._deliver(
+        make_delivery_message(),
+        channel.guild,
+        channel.id,
+        "Japanese",
+        "hey",
+        [],
+        [],
+    )
+
+
+def prepare_delivery(cog):
+    cog._spawn = lambda coroutine: coroutine.close()
+    return patch(
+        "cogs.translation_cog.message_mapping_repository.get_mapping_by_original_and_channel",
+        AsyncMock(return_value=None),
+    )
+
+
+async def test_deliver_uses_the_webhook_when_permitted():
+    cog, _ = make_cog([])
+    channel = make_delivery_channel(MANAGE_WEBHOOKS)
+    webhook = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=500)))
+    cog._webhook_for = AsyncMock(return_value=webhook)
+
+    with (
+        patch("cogs.translation_cog.async_session", FakeSession),
+        prepare_delivery(cog),
+    ):
+        await deliver(cog, channel)
+
+    assert webhook.send.await_args.kwargs["content"] == "hey"
+    channel.send.assert_not_awaited()
+
+
+async def test_deliver_sends_directly_without_webhook_permission():
+    cog, _ = make_cog([])
+    channel = make_delivery_channel(0)
+    cog._webhook_for = AsyncMock()
+
+    with (
+        patch("cogs.translation_cog.async_session", FakeSession),
+        prepare_delivery(cog),
+    ):
+        await deliver(cog, channel)
+
+    assert channel.send.await_args.kwargs["content"] == "**Mina**\nhey"
+    cog._webhook_for.assert_not_awaited()
+
+
+async def test_deliver_falls_back_when_the_webhook_send_fails():
+    cog, _ = make_cog([])
+    channel = make_delivery_channel(MANAGE_WEBHOOKS)
+    webhook = SimpleNamespace(
+        send=AsyncMock(
+            side_effect=discord.HTTPException(
+                SimpleNamespace(status=500, reason="boom"), "boom"
+            )
+        )
+    )
+    cog._webhook_for = AsyncMock(return_value=webhook)
+
+    with (
+        patch("cogs.translation_cog.async_session", FakeSession),
+        prepare_delivery(cog),
+    ):
+        await deliver(cog, channel)
+
+    assert channel.send.await_args.kwargs["content"] == "**Mina**\nhey"

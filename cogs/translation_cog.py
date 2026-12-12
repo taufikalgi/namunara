@@ -241,21 +241,22 @@ class TranslationCog(commands.Cog):
             return
 
         allowed_mentions = discord.AllowedMentions.none()
-        try:
-            if not can_use_webhook(channel.permissions_for(guild.me).value):
-                raise discord.Forbidden(None, "Manage Webhooks missing")
-            webhook = await self._webhook_for(channel, guild)
-            sent = await webhook.send(
-                content=content or None,
-                embeds=embeds,
-                files=self._files(payloads),
-                username=message.author.display_name,
-                avatar_url=message.author.display_avatar.url,
-                allowed_mentions=allowed_mentions,
-                wait=True,
-            )
-        except discord.HTTPException as exc:
-            logging.warning("Webhook fallback in channel %s: %s", channel_id, exc)
+        sent = None
+        if can_use_webhook(channel.permissions_for(guild.me).value):
+            try:
+                webhook = await self._webhook_for(channel, guild)
+                sent = await webhook.send(
+                    content=content or None,
+                    embeds=embeds,
+                    files=self._files(payloads),
+                    username=message.author.display_name,
+                    avatar_url=message.author.display_avatar.url,
+                    allowed_mentions=allowed_mentions,
+                    wait=True,
+                )
+            except discord.HTTPException as exc:
+                logging.warning("Webhook fallback in channel %s: %s", channel_id, exc)
+        if sent is None:
             fallback_content = f"**{message.author.display_name}**"
             if content:
                 fallback_content += f"\n{content}"
