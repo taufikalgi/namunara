@@ -1,6 +1,7 @@
-from models import TranslationChannelModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from models import TranslationChannelModel
 
 
 async def add_translation_channel(

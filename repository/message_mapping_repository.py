@@ -1,6 +1,7 @@
-from models import MessageMappingModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from models import MessageMappingModel
 
 
 async def add_translated_message(
@@ -62,6 +63,7 @@ async def get_translated_message_by_original_message_id_and_translation_channel_
 
     except Exception as e:
         print(
-            f"Error fetching translated message for original_message_id {original_message_id} and translation_channel_id {translation_channel_id}: {e}"
+            "Error fetching translated message for original_message_id "
+            f"{original_message_id} and translation_channel_id {translation_channel_id}: {e}"
         )
         return None
