@@ -1,4 +1,8 @@
+import os
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 import pytest
@@ -114,6 +118,23 @@ def test_permission_bits_accept_administrator_and_manage_guild():
     assert has_manage_permission(32)
     assert not has_manage_permission(1024)
     assert not has_manage_permission("not-a-number")
+
+
+def test_api_import_loads_dotenv_before_the_database_module(tmp_path):
+    (tmp_path / ".env").write_text("DATABASE_URL=sqlite+aiosqlite:///:memory:\n")
+    env = dict(os.environ)
+    env.pop("DATABASE_URL", None)
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+
+    result = subprocess.run(
+        [sys.executable, "-c", "import api.main"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
 
 
 async def test_bot_and_user_endpoints_use_their_own_auth_schemes():
