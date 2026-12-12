@@ -19,6 +19,17 @@ DATABASE_URL = os.getenv("DATABASE_URL")
 
 EXTENSIONS = ["cogs.translation_cog", "cogs.guild_cog"]
 
+
+def missing_environment() -> list[str]:
+    required = {
+        "DISCORD_TOKEN": DISCORD_TOKEN,
+        "OPENCODE_API_KEY": OPENCODE_API_KEY,
+        "OPENCODE_BASE_URL": OPENCODE_BASE_URL,
+        "DATABASE_URL": DATABASE_URL,
+    }
+    return [name for name, value in required.items() if not value]
+
+
 intents = discord.Intents.default()
 intents.message_content = True
 bot = commands.Bot(command_prefix="!", intents=intents)
@@ -51,12 +62,7 @@ async def main():
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    required = {
-        "DISCORD_TOKEN": DISCORD_TOKEN,
-        "OPENCODE_API_KEY": OPENCODE_API_KEY,
-        "DATABASE_URL": DATABASE_URL,
-    }
-    missing = [name for name, value in required.items() if not value]
+    missing = missing_environment()
     if missing:
         raise SystemExit(f"Missing environment variables: {', '.join(missing)}")
     asyncio.run(main())
