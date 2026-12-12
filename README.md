@@ -8,7 +8,7 @@ The FastAPI API handles Discord login, session cookies, guild and channel config
 
 ## Run
 
-Copy `.env.example` to `.env` and set real values. Live OAuth needs `DISCORD_CLIENT_SECRET`.
+Copy `.env.example` to `.env` and set real values. Live OAuth needs `DISCORD_CLIENT_SECRET`. The container commands use `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB` to build the database URL; `DATABASE_URL` is for host runs.
 
 - Install: `python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt`
 - Bot: `python3 -m bot`
