@@ -1,6 +1,11 @@
 # Namunara backend
 
-This project follows the workspace process in [`../readme/CONVENTIONS.md`](../readme/CONVENTIONS.md). There are no deviations. Deployment steps live in [`../readme/DEPLOYMENT.md`](../readme/DEPLOYMENT.md).
+This project follows the workspace process in [`../readme/CONVENTIONS.md`](../readme/CONVENTIONS.md).
+
+## Deviations and host settings
+
+- The public repository still has no branch protection, secret scanning, or dependency alerts. The owner must enable all three on the host.
+- Deployment follows [`../readme/DEPLOYMENT.md`](../readme/DEPLOYMENT.md). The compose services build the container `DATABASE_URL` from `POSTGRES_*`; the plain `DATABASE_URL` is for host runs.
 
 ## Stack
 
@@ -19,13 +24,11 @@ Run these from this directory.
 
 ## Configuration
 
-Copy `.env.example` to `.env` and set real values. Entrypoints load `.env`; repository modules never do. Live OAuth requires `DISCORD_CLIENT_SECRET`.
-
-The public repository still has no branch protection, secret scanning, or dependency alerts. The owner must enable all three on the host.
+Copy `.env.example` to `.env` and set real values. Entrypoints load `.env`; repository modules never do. Live OAuth requires `DISCORD_CLIENT_SECRET`. Docker Compose uses `POSTGRES_*` to build the container database URL.
 
 ## Verification
 
-`ruff check .` and `pytest` run in CI. Migration checks need a scratch database. Live verification needs a test guild and a real OpenCode key and is reported as blocked until they exist. The live bot run must cover the reply quote, reaction add and remove on both sides, edit, delete, attachment, sticker, and webhook fallback cases. Unit tests and mocks cover these cases only offline.
+CI runs `ruff check .`, `pytest`, and the migration upgrade and downgrade checks against Postgres 16. Live verification needs a test guild and a real OpenCode key and is reported as blocked until they exist. The live bot run must cover the reply quote, reaction add and remove on both sides, edit, delete, attachment, sticker, and webhook fallback cases. Unit tests and mocks cover these cases only offline.
 
 ## Risky paths
 
