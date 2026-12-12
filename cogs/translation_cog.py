@@ -180,11 +180,15 @@ class TranslationCog(commands.Cog):
         accepted_urls = {item["url"] for item in plan["files"]}
         for item in plan["skipped"]:
             logging.warning("Skipping oversized attachment %s (%s bytes)", item["filename"], item["size"])
-        return [
-            (attachment.filename, await attachment.read())
-            for attachment in message.attachments
-            if str(attachment.url) in accepted_urls
-        ]
+        payloads = []
+        for attachment in message.attachments:
+            if str(attachment.url) not in accepted_urls:
+                continue
+            try:
+                payloads.append((attachment.filename, await attachment.read()))
+            except Exception as exc:
+                logging.warning("Skipping unreadable attachment %s: %s", attachment.filename, exc)
+        return payloads
 
     @staticmethod
     def _sticker_embeds(message: discord.Message):

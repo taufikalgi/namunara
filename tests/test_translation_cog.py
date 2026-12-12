@@ -152,6 +152,47 @@ class FakeSession:
         return False
 
 
+async def test_unreadable_attachment_does_not_stop_the_message():
+    cog, _ = make_cog([])
+    unreadable = SimpleNamespace(
+        url="u2",
+        filename="broken.png",
+        size=10,
+        read=AsyncMock(side_effect=RuntimeError("CDN unavailable")),
+    )
+    readable = SimpleNamespace(
+        url="u1", filename="fine.png", size=10, read=AsyncMock(return_value=b"image")
+    )
+    message = make_message(
+        id=7,
+        reference=None,
+        attachments=[unreadable, readable],
+        author=SimpleNamespace(bot=False, display_name="Mina"),
+        guild=SimpleNamespace(id=100, filesize_limit=25_000_000),
+    )
+    cog._build_content = AsyncMock(return_value="translated")
+    cog._deliver = AsyncMock()
+    rows = [
+        SimpleNamespace(id=1, guild_id=100, language="English"),
+        SimpleNamespace(id=2, guild_id=100, language="Japanese"),
+        SimpleNamespace(id=3, guild_id=100, language="Indonesian"),
+    ]
+
+    with (
+        patch("cogs.translation_cog.async_session", FakeSession),
+        patch(
+            "cogs.translation_cog.translation_channel_repository.get_translation_channel_by_guild_id",
+            AsyncMock(return_value=rows),
+        ),
+    ):
+        await cog.on_message(message)
+
+    assert cog._deliver.await_count == 2
+    for call in cog._deliver.await_args_list:
+        assert call.args[4] == "translated"
+        assert call.args[5] == [("fine.png", b"image")]
+
+
 async def test_original_delete_uses_the_mapping_lookup_even_for_a_webhook_author():
     cog, _ = make_cog([])
     cog._delete_translations = AsyncMock()
