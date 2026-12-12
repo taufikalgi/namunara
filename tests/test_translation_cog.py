@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -68,6 +69,165 @@ def test_configs_use_channel_id_as_the_config_id():
     assert cog._configs(rows) == [
         {"channel_id": 2, "guild_id": 100, "language": "Japanese"}
     ]
+
+
+MAPPINGS = [
+    {
+        "id": 1,
+        "original_message_id": 10,
+        "original_channel_id": 1,
+        "translated_message_id": 11,
+        "translation_channel_id": 2,
+    },
+    {
+        "id": 2,
+        "original_message_id": 10,
+        "original_channel_id": 1,
+        "translated_message_id": 12,
+        "translation_channel_id": 3,
+    },
+]
+
+
+def async_users(user_ids):
+    async def generate():
+        for user_id in user_ids:
+            yield SimpleNamespace(id=user_id)
+
+    return generate()
+
+
+class FakeMessage:
+    def __init__(self, message_id, reaction_users=()):
+        self.id = message_id
+        self.reactions = [SimpleNamespace(emoji="👍", users=lambda: async_users(reaction_users))]
+        self.added = []
+        self.removed = []
+        self.channel = None
+
+    async def add_reaction(self, emoji):
+        self.added.append(str(emoji))
+
+    async def remove_reaction(self, emoji, member):
+        self.removed.append((str(emoji), member))
+
+
+class FakeChannel:
+    def __init__(self, channel_id, message):
+        self.id = channel_id
+        self.guild = SimpleNamespace(me="bot-member")
+        self.message = message
+        message.channel = self
+
+    async def fetch_message(self, message_id):
+        assert message_id == self.message.id
+        return self.message
+
+
+def make_reaction_cog(channels):
+    bot = SimpleNamespace(
+        user=SimpleNamespace(id=99),
+        get_channel=lambda channel_id: channels.get(channel_id),
+        openai_client=SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace())),
+        opencode_model="test-model",
+    )
+    cog = TranslationCog(bot)
+    cog.spawned = []
+    cog._spawn = cog.spawned.append
+    cog._mapping_refs = AsyncMock(return_value=MAPPINGS)
+    return cog
+
+
+async def run_spawned(cog):
+    for spawned in cog.spawned:
+        await spawned
+    cog.spawned.clear()
+
+
+async def test_reaction_add_on_translation_mirrors_to_original_and_sibling():
+    source = FakeMessage(11)
+    original = FakeMessage(10)
+    sibling = FakeMessage(12)
+    channels = {
+        1: FakeChannel(1, original),
+        2: FakeChannel(2, source),
+        3: FakeChannel(3, sibling),
+    }
+    cog = make_reaction_cog(channels)
+
+    await cog.on_reaction_add(SimpleNamespace(message=source, emoji="👍"), SimpleNamespace(id=5))
+    await run_spawned(cog)
+
+    assert original.added == ["👍"]
+    assert sibling.added == ["👍"]
+    assert source.added == []
+    assert [
+        (target["message_id"], target["is_translation"])
+        for target in await cog._reaction_targets(source.id)
+    ] == [(10, False), (12, True)]
+
+
+async def test_reaction_clear_on_translation_mirrors_to_original_and_sibling():
+    source = FakeMessage(11)
+    original = FakeMessage(10)
+    sibling = FakeMessage(12)
+    channels = {
+        1: FakeChannel(1, original),
+        2: FakeChannel(2, source),
+        3: FakeChannel(3, sibling),
+    }
+    cog = make_reaction_cog(channels)
+
+    await cog.on_reaction_clear_emoji(SimpleNamespace(message=source, emoji="👍"))
+    await run_spawned(cog)
+
+    assert original.removed == [("👍", "bot-member")]
+    assert sibling.removed == [("👍", "bot-member")]
+    assert source.removed == []
+
+
+async def test_bot_reaction_events_are_ignored():
+    source = FakeMessage(11)
+    original = FakeMessage(10)
+    sibling = FakeMessage(12)
+    channels = {
+        1: FakeChannel(1, original),
+        2: FakeChannel(2, source),
+        3: FakeChannel(3, sibling),
+    }
+    cog = make_reaction_cog(channels)
+    reaction = SimpleNamespace(message=source, emoji="👍")
+
+    await cog.on_reaction_add(reaction, cog.bot.user)
+    await cog.on_reaction_remove(reaction, cog.bot.user)
+
+    assert cog.spawned == []
+    assert original.added == [] and original.removed == []
+    assert sibling.added == [] and sibling.removed == []
+
+
+async def test_clear_events_from_own_mirrored_removals_do_not_sync_again():
+    source = FakeMessage(11)
+    original = FakeMessage(10)
+    sibling = FakeMessage(12)
+    channels = {
+        1: FakeChannel(1, original),
+        2: FakeChannel(2, source),
+        3: FakeChannel(3, sibling),
+    }
+    cog = make_reaction_cog(channels)
+
+    await cog._apply_reactions(original.id, "👍", remove=True)
+    await run_spawned(cog)
+    assert source.removed == [("👍", "bot-member")]
+    assert sibling.removed == [("👍", "bot-member")]
+
+    await cog.on_reaction_clear(
+        SimpleNamespace(id=source.id), [SimpleNamespace(emoji="👍")]
+    )
+    await cog.on_reaction_clear_emoji(SimpleNamespace(message=source, emoji="👍"))
+
+    assert cog.spawned == []
 
 
 async def test_translation_retries_once_after_timeout():
