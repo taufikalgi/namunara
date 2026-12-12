@@ -26,7 +26,7 @@ class MessageMappingModel(Base):
     original_message_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     original_channel_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     translated_message_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
-    language: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    language: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     translation_channel_id: Mapped[int] = mapped_column(
         ForeignKey("translation_channels.id", ondelete="CASCADE")
