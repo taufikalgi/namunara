@@ -51,12 +51,38 @@ class TranslationCog(commands.Cog):
         self.client = bot.openai_client
         self.model = getattr(bot, "opencode_model", "deepseek-v4.1-flash")
         self.webhook_cache: dict[tuple[int, int], discord.Webhook] = {}
+        self.own_webhook_ids: dict[int, set[int]] = {}
         self.pending_tasks: set[asyncio.Task] = set()
 
     def _spawn(self, coroutine) -> None:
         task = asyncio.create_task(coroutine)
         self.pending_tasks.add(task)
         task.add_done_callback(self.pending_tasks.discard)
+
+    async def _own_webhook_ids(self, channel) -> set[int]:
+        channel_id = getattr(channel, "id", None)
+        if channel_id is None:
+            return set()
+        if channel_id in self.own_webhook_ids:
+            return self.own_webhook_ids[channel_id]
+        ids: set[int] = set()
+        try:
+            for webhook in await channel.webhooks():
+                if webhook.user == self.bot.user:
+                    ids.add(webhook.id)
+        except (discord.Forbidden, discord.HTTPException, AttributeError):
+            pass
+        self.own_webhook_ids[channel_id] = ids
+        return ids
+
+    async def _is_own_message(self, message) -> bool:
+        author = getattr(message, "author", None)
+        if getattr(author, "id", None) == getattr(self.bot.user, "id", None):
+            return True
+        webhook_id = getattr(message, "webhook_id", None)
+        if webhook_id is None:
+            return False
+        return webhook_id in await self._own_webhook_ids(getattr(message, "channel", None))
 
     @staticmethod
     def _should_process(message: discord.Message) -> bool:
@@ -468,16 +494,17 @@ class TranslationCog(commands.Cog):
         for key in list(self.webhook_cache):
             if key[1] == channel.id:
                 del self.webhook_cache[key]
+        self.own_webhook_ids.pop(channel.id, None)
 
     @commands.Cog.listener()
     async def on_reaction_add(self, reaction: discord.Reaction, user):
-        if user == self.bot.user:
+        if user == self.bot.user or await self._is_own_message(reaction.message):
             return
         self._spawn(self._apply_reactions(reaction.message.id, reaction.emoji, remove=False))
 
     @commands.Cog.listener()
     async def on_reaction_remove(self, reaction: discord.Reaction, user):
-        if user == self.bot.user:
+        if user == self.bot.user or await self._is_own_message(reaction.message):
             return
         self._spawn(self._mirror_reaction_removal(reaction))
 
@@ -498,11 +525,15 @@ class TranslationCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_reaction_clear(self, message: discord.Message, reactions):
+        if await self._is_own_message(message):
+            return
         for reaction in reactions:
             self._spawn(self._apply_reactions(message.id, reaction.emoji, remove=True))
 
     @commands.Cog.listener()
     async def on_reaction_clear_emoji(self, reaction: discord.Reaction):
+        if await self._is_own_message(reaction.message):
+            return
         self._spawn(self._apply_reactions(reaction.message.id, reaction.emoji, remove=True))
 
     @app_commands.command(
