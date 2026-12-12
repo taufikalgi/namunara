@@ -29,11 +29,28 @@ def upgrade() -> None:
         type_=sa.BigInteger(),
         existing_nullable=False,
     )
-    op.add_column(
-        "message_mappings",
-        sa.Column("language", sa.Text(), nullable=False, server_default=""),
+    op.add_column("message_mappings", sa.Column("language", sa.Text(), nullable=True))
+    op.execute(
+        "UPDATE translation_channels SET language = 'English' "
+        "WHERE lower(language) = 'english'"
     )
-    op.alter_column("message_mappings", "language", server_default=None)
+    op.execute(
+        "UPDATE translation_channels SET language = 'Indonesian' "
+        "WHERE lower(language) = 'indonesian'"
+    )
+    op.execute(
+        "UPDATE message_mappings SET language = translation_channels.language "
+        "FROM translation_channels "
+        "WHERE translation_channels.id = message_mappings.translation_channel_id"
+    )
+    op.execute(
+        "UPDATE message_mappings SET language = 'English' "
+        "WHERE lower(language) = 'english'"
+    )
+    op.execute(
+        "UPDATE message_mappings SET language = 'Indonesian' "
+        "WHERE lower(language) = 'indonesian'"
+    )
     op.create_index(
         MAPPING_UNIQUE,
         "message_mappings",
