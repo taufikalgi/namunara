@@ -1,8 +1,13 @@
 from datetime import datetime
-from sqlalchemy import String, BigInteger, Boolean, Integer, func, DateTime
+from typing import TYPE_CHECKING
+
+from sqlalchemy import BigInteger, Boolean, DateTime, String, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from typing import List
+
 from .base import Base
+
+if TYPE_CHECKING:
+    from .translation_channel_model import TranslationChannelModel
 
 
 class GuildModel(Base):
@@ -14,7 +19,7 @@ class GuildModel(Base):
         Boolean, default=False, nullable=False
     )
 
-    translation_channels: Mapped[List["TranslationChannelModel"]] = relationship(
+    translation_channels: Mapped[list["TranslationChannelModel"]] = relationship(
         "TranslationChannelModel", back_populates="guild", cascade="all, delete-orphan"
     )
     created_at: Mapped[datetime] = mapped_column(

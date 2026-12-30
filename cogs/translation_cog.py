@@ -1,281 +1,531 @@
+import asyncio
+import io
+import json
+import logging
+
+import discord
 from discord import app_commands
 from discord.ext import commands
-from models import GuildModel, MessageMappingModel, TranslationChannelModel
-from repository.db import async_session
+from openai import APIStatusError, APITimeoutError, RateLimitError
+
+from models import GuildModel, MessageMappingModel
 from repository import (
     guild_repository,
     message_mapping_repository,
     translation_channel_repository,
 )
-import discord
+from repository.db import async_session
+from services.interactions import (
+    MappingRef,
+    ParentMessage,
+    build_reply_content,
+    can_use_webhook,
+    parse_reply_translation,
+    plan_attachments,
+    plan_delete,
+    plan_reply,
+    plan_sticker_embeds,
+    resolve_reaction_targets,
+    should_process_message,
+    should_remove_reaction,
+)
+from services.languages import is_valid_language
+from services.planner import ChannelConfig, group_by_language, plan_fanout
+
+TRANSLATE_PROMPT = (
+    "You are a translation engine. Translate into {language}. "
+    "Preserve mentions, links, custom emoji, code blocks, and tone. "
+    "Return only the translation."
+)
+REPLY_PROMPT = (
+    "You are a translation engine. Translate the JSON fields into {language}. "
+    "Keep the key 'quote' for the quoted parent and 'reply' for the reply. "
+    "Preserve mentions, links, custom emoji, code blocks, and tone. "
+    "Return only a JSON object with keys quote and reply."
+)
 
 
 class TranslationCog(commands.Cog):
-
     def __init__(self, bot):
         self.bot = bot
         self.client = bot.openai_client
-        self.webhook_cache = {}
+        self.model = getattr(bot, "opencode_model", "deepseek-v4.1-flash")
+        self.webhook_cache: dict[tuple[int, int], discord.Webhook] = {}
+        self.pending_tasks: set[asyncio.Task] = set()
+        self.mirrored_removals: set[tuple[int, str]] = set()
 
-    async def get_webhook_by_channel_id(
-        self, guild: discord.Guild, channel_id: int
-    ) -> discord.Webhook:
-        channel = guild.get_channel(channel_id)
-        if channel is None or not isinstance(channel, discord.TextChannel):
-            raise ValueError(f"Channel {channel_id} not found")
+    def _spawn(self, coroutine) -> None:
+        task = asyncio.create_task(coroutine)
+        self.pending_tasks.add(task)
+        task.add_done_callback(self.pending_tasks.discard)
 
-        cache_key = f"{guild.id}:{channel_id}"
+    def _suppress_removal(self, message_id: int, emoji) -> None:
+        key = (message_id, str(emoji))
+        self.mirrored_removals.add(key)
+        asyncio.get_running_loop().call_later(10, self.mirrored_removals.discard, key)
 
-        if cache_key in self.webhook_cache:
-            return self.webhook_cache[cache_key]
+    def _is_mirrored_removal(self, message_id: int, emoji) -> bool:
+        return (message_id, str(emoji)) in self.mirrored_removals
 
-        webhooks = await channel.webhooks()
-        print(f"Channel {channel_id} has {len(webhooks)} webhooks")
-        for wh in webhooks:
-            if wh.user == self.bot.user:
-                self.webhook_cache[cache_key] = wh
-                return wh
-
-        # If none usable, create a new one
-        new_webhook = await channel.create_webhook(name="TranslationBot")
-        print(
-            f"Created new webhook {new_webhook.id} for channel {channel_id}, has_token={new_webhook.token is not None}"
+    @staticmethod
+    def _should_process(message: discord.Message) -> bool:
+        return should_process_message(
+            is_dm=message.guild is None,
+            is_bot=message.author.bot,
+            is_webhook=message.webhook_id is not None,
+            is_system=message.is_system(),
+            is_thread=isinstance(message.channel, discord.Thread),
+            has_text=bool(message.content and message.content.strip()),
+            has_attachments=bool(message.attachments),
+            has_stickers=bool(message.stickers),
         )
 
-        # self.webhook_cache[cache_key] = new_webhook
-        return new_webhook
+    @staticmethod
+    def _configs(rows) -> list[ChannelConfig]:
+        return [
+            {
+                "channel_id": row.id,
+                "guild_id": row.guild_id,
+                "language": row.language,
+            }
+            for row in rows
+        ]
 
-    def translate_text(self, text: str, target_language: str) -> str:
-        response = self.client.chat.completions.create(
-            model="gpt-5-mini",
-            messages=[
-                {
-                    "role": "system",
-                    "content": f"You are a translation engine. Translate text into {target_language}. Do not add commentary.",
-                },
-                {"role": "user", "content": text},
-            ],
-        )
-        return response.choices[0].message.content.strip()
+    async def _completion(self, system: str, user: str, **kwargs) -> str:
+        error = None
+        for _ in range(2):
+            try:
+                response = await self.client.chat.completions.create(
+                    model=self.model,
+                    messages=[
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": user},
+                    ],
+                    reasoning_effort="low",
+                    timeout=20.0,
+                    **kwargs,
+                )
+                return (response.choices[0].message.content or "").strip()
+            except (TimeoutError, APITimeoutError, RateLimitError) as exc:
+                error = exc
+            except APIStatusError as exc:
+                if exc.status_code < 500:
+                    raise
+                error = exc
+        raise error
 
-    async def check_is_allowed_to_translate(self, guild: discord.Guild) -> bool:
+    async def _translate(self, text: str, language: str) -> str:
+        return await self._completion(TRANSLATE_PROMPT.format(language=language), text)
+
+    async def _translate_reply(
+        self, reply_text: str, parent_text: str, language: str
+    ) -> dict[str, str]:
+        payload = json.dumps({"reply": reply_text, "parent": parent_text})
         try:
-            async with async_session() as session:
-                async with session.begin():
-                    allow_translation = (
-                        await guild_repository.get_guild_allow_translation_by_id(
-                            session=session, id=guild.id
-                        )
-                    )
-                    if not allow_translation:
-                        print(
-                            f"Guild {guild.name} ({guild.id}) does not have permission to translate message!"
-                        )
-                        return False
+            response = await self._completion(
+                REPLY_PROMPT.format(language=language),
+                payload,
+                response_format={"type": "json_object"},
+            )
+            parsed = parse_reply_translation(json.loads(response))
+            if parsed is not None:
+                return parsed
+        except ValueError as exc:
+            logging.warning("Reply translation was not structured, using fallback: %s", exc)
+        return {
+            "quote": await self._translate(parent_text, language) if parent_text else "",
+            "reply": await self._translate(reply_text, language) if reply_text else "",
+        }
 
-                    return True
+    async def _build_content(
+        self, message: discord.Message, parent: ParentMessage | None, language: str
+    ) -> str:
+        text = message.content.strip()
+        if parent is not None:
+            translated = await self._translate_reply(
+                text, plan_reply(parent)["parent_text"], language
+            )
+            return build_reply_content(parent, translated)
+        translated_text = await self._translate(text, language) if text else ""
+        if message.reference is not None:
+            return plan_reply(None)["quote_prefix"] + translated_text
+        return translated_text
 
-        except Exception as e:
-            print(f"Guild with id: {guild.id} does not exists! {e}")
+    async def _fetch_parent(self, message: discord.Message) -> ParentMessage | None:
+        if message.reference is None or message.reference.message_id is None:
+            return None
+        try:
+            parent = await message.channel.fetch_message(message.reference.message_id)
+        except discord.HTTPException as exc:
+            logging.info("Referenced message unavailable: %s", exc)
+            return None
+        return {
+            "id": parent.id,
+            "channel_id": parent.channel.id,
+            "guild_id": message.guild.id,
+            "author_name": parent.author.display_name,
+            "content": parent.content,
+        }
 
-    @commands.Cog.listener()
-    async def on_ready(self):
-        print("Translation cog loaded")
+    async def _attachment_payloads(self, message: discord.Message, guild: discord.Guild):
+        attachments = [
+            {
+                "url": str(attachment.url),
+                "filename": attachment.filename,
+                "size": attachment.size,
+            }
+            for attachment in message.attachments
+        ]
+        plan = plan_attachments(attachments, guild.filesize_limit)
+        accepted_urls = {item["url"] for item in plan["files"]}
+        for item in plan["skipped"]:
+            logging.warning("Skipping oversized attachment %s (%s bytes)", item["filename"], item["size"])
+        payloads = []
+        for attachment in message.attachments:
+            if str(attachment.url) not in accepted_urls:
+                continue
+            try:
+                payloads.append((attachment.filename, await attachment.read()))
+            except Exception as exc:
+                logging.warning("Skipping unreadable attachment %s: %s", attachment.filename, exc)
+        return payloads
+
+    @staticmethod
+    def _sticker_embeds(message: discord.Message):
+        stickers = [
+            {"name": sticker.name, "image_url": getattr(sticker, "url", None)}
+            for sticker in message.stickers
+        ]
+        stickers = [sticker for sticker in stickers if sticker["image_url"]]
+        return [
+            discord.Embed.from_dict(embed)
+            for embed in plan_sticker_embeds(stickers, message.author.display_name)
+        ]
+
+    async def _webhook_for(
+        self, channel: discord.TextChannel, guild: discord.Guild
+    ) -> discord.Webhook:
+        key = (guild.id, channel.id)
+        if key in self.webhook_cache:
+            return self.webhook_cache[key]
+        for webhook in await channel.webhooks():
+            if webhook.user == self.bot.user and webhook.token:
+                self.webhook_cache[key] = webhook
+                return webhook
+        webhook = await channel.create_webhook(name="Namu Translator")
+        self.webhook_cache[key] = webhook
+        return webhook
+
+    @staticmethod
+    def _files(payloads):
+        return [discord.File(io.BytesIO(data), filename=name) for name, data in payloads]
+
+    async def _deliver(
+        self,
+        message: discord.Message,
+        guild: discord.Guild,
+        channel_id: int,
+        language: str,
+        content: str,
+        payloads,
+        embeds,
+    ) -> None:
+        channel = guild.get_channel(channel_id) or self.bot.get_channel(channel_id)
+        if not isinstance(channel, discord.TextChannel):
+            return
+        async with async_session() as session:
+            existing = await message_mapping_repository.get_mapping_by_original_and_channel(
+                session, message.id, channel_id
+            )
+        if existing is not None:
+            return
+
+        allowed_mentions = discord.AllowedMentions.none()
+        sent = None
+        if can_use_webhook(channel.permissions_for(guild.me).value):
+            try:
+                webhook = await self._webhook_for(channel, guild)
+                sent = await webhook.send(
+                    content=content or None,
+                    embeds=embeds,
+                    files=self._files(payloads),
+                    username=message.author.display_name,
+                    avatar_url=message.author.display_avatar.url,
+                    allowed_mentions=allowed_mentions,
+                    wait=True,
+                )
+            except discord.HTTPException as exc:
+                logging.warning("Webhook fallback in channel %s: %s", channel_id, exc)
+        if sent is None:
+            fallback_content = f"**{message.author.display_name}**"
+            if content:
+                fallback_content += f"\n{content}"
+            sent = await channel.send(
+                content=fallback_content,
+                embeds=embeds,
+                files=self._files(payloads),
+                allowed_mentions=allowed_mentions,
+            )
+
+        mapping = MessageMappingModel(
+            guild_id=guild.id,
+            original_message_id=message.id,
+            original_channel_id=message.channel.id,
+            translated_message_id=sent.id,
+            translation_channel_id=channel_id,
+            language=language,
+        )
+        async with async_session() as session:
+            session.add(mapping)
+            await session.commit()
+        self._spawn(self._copy_reactions(message.id, sent.id, message.guild.id))
+
+    async def _mapping_refs(self, message_id: int) -> list[MappingRef]:
+        async with async_session() as session:
+            mappings = await message_mapping_repository.get_mappings_by_message_id(
+                session, message_id
+            )
+        return [
+            {
+                "id": mapping.id,
+                "original_message_id": mapping.original_message_id,
+                "original_channel_id": mapping.original_channel_id,
+                "translated_message_id": mapping.translated_message_id,
+                "translation_channel_id": mapping.translation_channel_id,
+            }
+            for mapping in mappings
+        ]
+
+    async def _reaction_targets(self, message_id: int):
+        return resolve_reaction_targets(await self._mapping_refs(message_id), message_id)
+
+    async def _apply_reactions(self, message_id: int, emoji, remove: bool) -> None:
+        for target in await self._reaction_targets(message_id):
+            channel = self.bot.get_channel(target["channel_id"])
+            if channel is None:
+                continue
+            try:
+                message = await channel.fetch_message(target["message_id"])
+                if remove:
+                    self._suppress_removal(target["message_id"], emoji)
+                    await message.remove_reaction(emoji, channel.guild.me)
+                else:
+                    await message.add_reaction(emoji)
+            except discord.HTTPException as exc:
+                logging.warning("Cannot mirror emoji %s on message %s: %s", emoji, target["message_id"], exc)
+
+    async def _copy_reactions(self, original_id: int, translated_id: int, guild_id: int) -> None:
+        guild = self.bot.get_guild(guild_id)
+        if guild is None:
+            return
+        async with async_session() as session:
+            mappings = await message_mapping_repository.get_mappings_by_original_message_id(
+                session, original_id
+            )
+        translated_channel_id = next(
+            (m.translation_channel_id for m in mappings if m.translated_message_id == translated_id),
+            None,
+        )
+        if translated_channel_id is None:
+            return
+        translated_channel = guild.get_channel(translated_channel_id)
+        if not isinstance(translated_channel, discord.TextChannel):
+            return
+        original_channel = guild.get_channel(
+            next((m.original_channel_id for m in mappings), -1)
+        )
+        if original_channel is None:
+            return
+        try:
+            original = await original_channel.fetch_message(original_id)
+            translated = await translated_channel.fetch_message(translated_id)
+        except discord.HTTPException as exc:
+            logging.info("Cannot copy reactions: %s", exc)
+            return
+        for reaction in original.reactions:
+            try:
+                await translated.add_reaction(reaction.emoji)
+            except discord.HTTPException as exc:
+                logging.warning("Cannot add emoji %s to translated message: %s", reaction.emoji, exc)
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
-        print(f"Author: {message.author}, Bot: {message.author.bot}")
-        if message.author.bot:
+        if not self._should_process(message):
+            return
+        guild = message.guild
+        async with async_session() as session:
+            rows = await translation_channel_repository.get_translation_channel_by_guild_id(
+                session, guild.id
+            )
+        configs = self._configs(rows)
+        source = message.channel.id
+        if not any(config["channel_id"] == source for config in configs):
+            return
+        plan = plan_fanout(configs, source)
+        if not plan["targets"]:
             return
 
-        if message.guild and message.guild.id:
-            if not await self.check_is_allowed_to_translate(message.guild):
-                return
-
-        print(
-            f"Processing message from {message.author} in guild {message.guild} ({message.guild.id})"
-        )
-
-        src_channel = message.channel.id
-        try:
-            async with async_session() as session:
-                async with session.begin():
-                    translation_channel_list = await translation_channel_repository.get_translation_channel_by_guild_id(
-                        session=session, guild_id=message.guild.id
-                    )
-        except Exception as e:
-            print(
-                f"Error while fetching translation channels for guild {message.guild.id}: {e}"
-            )
-
-        ref_message = None
-        if message.reference is not None:
-            print(f" -> Check reference message: {message.reference}")
-            ref_message = await message.channel.fetch_message(
-                message.reference.message_id
-            )
-            print(f" -> Referenced message: {ref_message.content}")
-
-        print(translation_channel_list, len(translation_channel_list))
-
-        print(f"Source channel: {src_channel}")
-        for target_channel in translation_channel_list:
-            if target_channel.id == src_channel:
-                print(f"  -> Skipping (same as source)")
-                continue
-
-            print(f"  -> Processing translation to {target_channel.id}")
+        parent = await self._fetch_parent(message)
+        payloads = await self._attachment_payloads(message, guild)
+        embeds = self._sticker_embeds(message)
+        for unit in group_by_language(plan["targets"], message.content):
             try:
-                translated = self.translate_text(
-                    message.content, target_language=target_channel.language
-                )
-                print(f"  -> Translated: {translated}")
-
-                webhook = await self.get_webhook_by_channel_id(
-                    message.guild, target_channel.id
-                )
-
-                if ref_message is not None:
-                    try:
-                        async with async_session() as session:
-                            async with session.begin():
-                                translated_ref_message = await message_mapping_repository.get_translated_message_by_original_message_id_and_translation_channel_id(
-                                    session=session,
-                                    original_message_id=ref_message.id,
-                                    translation_channel_id=target_channel.id,
-                                )
-                                if (
-                                    translated_ref_message
-                                    and translated_ref_message.translated_message_id
-                                ):
-                                    print(
-                                        f"  -> Found translated reference message id: {translated_ref_message.translated_message_id}"
-                                    )
-                                    reference_link = ""
-                                    if (
-                                        translated_ref_message.translation_channel_id
-                                        == target_channel.id
-                                    ):
-                                        reference_link = f"https://discord.com/channels/{message.guild.id}/{target_channel.id}/{translated_ref_message.translated_message_id}"
-                                    elif (
-                                        translated_ref_message.original_channel_id
-                                        == target_channel.id
-                                    ):
-                                        reference_link = f"https://discord.com/channels/{message.guild.id}/{target_channel.id}/{ref_message.id}"
-                                    translated = (
-                                        f"> [In reply to this message]({reference_link})\n\n"
-                                        + translated
-                                    )
-                    except Exception as e:
-                        print(f"  -> Error fetching translated reference message: {e}")
-
-                print(f"  -> Got webhook: {webhook.id}")
-                sent_message = await webhook.send(
-                    content=translated,
-                    username=message.author.display_name,
-                    avatar_url=message.author.display_avatar.url,
-                    wait=True,
-                )
-
-                async with async_session() as session:
-                    async with session.begin():
-                        new_mapping = MessageMappingModel(
-                            guild_id=message.guild.id,
-                            original_message_id=message.id,
-                            original_channel_id=message.channel.id,
-                            translated_message_id=sent_message.id,
-                            translation_channel_id=target_channel.id,
-                        )
-                        await message_mapping_repository.add_translated_message(
-                            session=session,
-                            new_mapping=new_mapping,
-                        )
-
-            except Exception as e:
-                print(f"Error translating to channel={target_channel.id}: {e}")
+                content = await self._build_content(message, parent, unit["language"])
+            except Exception as exc:
+                logging.exception("Translation to %s failed: %s", unit["language"], exc)
+                continue
+            if len(content) > 2000:
+                logging.warning("Truncating translation to 2000 characters for message %s", message.id)
+                # shortcut: Discord caps content at 2000 characters; split into
+                # follow-up messages or use a paste service when longer output is needed.
+                content = content[:2000]
+            for channel_id in unit["channel_ids"]:
+                try:
+                    await self._deliver(
+                        message, guild, channel_id, unit["language"], content, payloads, embeds
+                    )
+                except Exception as exc:
+                    logging.exception("Delivery to channel %s failed: %s", channel_id, exc)
 
     @commands.Cog.listener()
     async def on_message_edit(self, before: discord.Message, after: discord.Message):
-        print(f" On message edit - Author: {after.author}, Bot: {after.author.bot}")
-        if before.author.bot or after.author.bot:
+        if before.author.bot or after.author.bot or before.content == after.content:
             return
-
-        if before.content == after.content:
+        if after.guild is None or after.webhook_id is not None or isinstance(after.channel, discord.Thread):
             return
-
-        print(
-            f"Message edited from {before.content} to {after.content} in guild {after.guild} ({after.guild.id})"
-        )
-
-        if after.guild and after.guild.id:
-            if not await self.check_is_allowed_to_translate(after.guild):
-                return
-
-        try:
-            async with async_session() as session:
-                async with session.begin():
-                    mappings = await message_mapping_repository.get_translated_message_by_original_message_id(
-                        session=session, original_message_id=before.id
-                    )
-
-                    if not mappings:
-                        print(
-                            f"No translated message found for original message id {before.id}"
-                        )
-                        return
-
-                    print(
-                        f"Found {len(mappings)} mappings for original message id {before.id}"
-                    )
-
-                    translation_channel_list = await translation_channel_repository.get_translation_channel_by_guild_id(
-                        session=session,
-                        guild_id=after.guild.id,
-                    )
-
-                    channel_lang_map = {
-                        tc.id: tc.language for tc in translation_channel_list
-                    }
-
-        except Exception as e:
-            print(f"Error fetching mapping: {e}")
+        async with async_session() as session:
+            mappings = await message_mapping_repository.get_mappings_by_original_message_id(
+                session, before.id
+            )
+        if not mappings:
             return
-
-        print(f"  -> Found {len(mappings)} translated messages to update")
-        print(mappings)
-        print(channel_lang_map)
+        parent = await self._fetch_parent(after)
+        async with async_session() as session:
+            rows = await translation_channel_repository.get_translation_channel_by_guild_id(
+                session, after.guild.id
+            )
+        languages = {row.id: row.language for row in rows}
         for mapping in mappings:
             try:
-                target_channel_id = mapping.translation_channel_id
-                target_language = channel_lang_map.get(target_channel_id)
-                if not target_language:
-                    print(
-                        f"  -> No language found for channel {target_channel_id}, skipping"
-                    )
+                language = mapping.language or languages.get(mapping.translation_channel_id, "")
+                content = await self._build_content(after, parent, language)
+                if len(content) > 2000:
+                    # shortcut: Discord caps content at 2000 characters; split into
+                # follow-up messages or use a paste service when longer output is needed.
+                    content = content[:2000]
+                channel = self.bot.get_channel(mapping.translation_channel_id)
+                if not isinstance(channel, discord.TextChannel):
                     continue
+                try:
+                    webhook = await self._webhook_for(channel, after.guild)
+                    await webhook.edit_message(mapping.translated_message_id, content=content)
+                except discord.HTTPException:
+                    edited = await channel.fetch_message(mapping.translated_message_id)
+                    await edited.edit(content=content)
+            except Exception as exc:
+                logging.exception("Edit sync failed for mapping %s: %s", mapping.id, exc)
 
-                translated = self.translate_text(
-                    after.content, target_language=target_language
-                )
-                print(f"  -> Translated edited message: {translated}")
+    async def _delete_translations(self, mappings, deleted_ids, guild) -> None:
+        plan = plan_delete(mappings, deleted_ids)
+        by_id = {mapping["id"]: mapping for mapping in mappings}
+        for mapping_id in plan["mapping_ids"]:
+            mapping = by_id.get(mapping_id)
+            if mapping["translated_message_id"] not in plan["translated_message_ids"]:
+                continue
+            channel = self.bot.get_channel(mapping["translation_channel_id"])
+            if not isinstance(channel, discord.TextChannel):
+                continue
+            try:
+                webhook = await self._webhook_for(channel, guild)
+                await webhook.delete_message(mapping["translated_message_id"])
+            except Exception as exc:
+                logging.warning("Cannot delete translated message %s: %s", mapping["translated_message_id"], exc)
+        async with async_session() as session:
+            await message_mapping_repository.delete_mappings_by_ids(session, plan["mapping_ids"])
+            await session.commit()
 
-                webhook = await self.get_webhook_by_channel_id(
-                    after.guild, target_channel_id
-                )
+    @commands.Cog.listener()
+    async def on_message_delete(self, message: discord.Message):
+        if message.guild is None:
+            return
+        mappings = await self._mapping_refs(message.id)
+        if mappings:
+            await self._delete_translations(mappings, [message.id], message.guild)
 
-                print(f"  -> Got webhook: {webhook.id}")
-                await webhook.edit_message(
-                    message_id=mapping.translated_message_id,
-                    content=translated,
-                )
-                print(
-                    f"  -> Edited translated message id {mapping.translated_message_id} in channel {target_channel_id}"
-                )
+    @commands.Cog.listener()
+    async def on_bulk_message_delete(self, messages):
+        if not messages:
+            return
+        ids = [message.id for message in messages]
+        guild = messages[0].guild
+        async with async_session() as session:
+            rows = await message_mapping_repository.get_mappings_by_message_ids(session, ids)
+        mappings = [
+            {
+                "id": row.id,
+                "original_message_id": row.original_message_id,
+                "original_channel_id": row.original_channel_id,
+                "translated_message_id": row.translated_message_id,
+                "translation_channel_id": row.translation_channel_id,
+            }
+            for row in rows
+        ]
+        if mappings:
+            await self._delete_translations(mappings, ids, guild)
 
-            except Exception as e:
-                print(
-                    f"Error updating translated message id {mapping.translated_message_id}: {e}"
-                )
+    @commands.Cog.listener()
+    async def on_guild_channel_delete(self, channel):
+        async with async_session() as session:
+            await translation_channel_repository.delete_translation_channel(session, channel.id)
+            await session.commit()
+        for key in list(self.webhook_cache):
+            if key[1] == channel.id:
+                del self.webhook_cache[key]
+
+    @commands.Cog.listener()
+    async def on_reaction_add(self, reaction: discord.Reaction, user):
+        if user == self.bot.user:
+            return
+        self._spawn(self._apply_reactions(reaction.message.id, reaction.emoji, remove=False))
+
+    @commands.Cog.listener()
+    async def on_reaction_remove(self, reaction: discord.Reaction, user):
+        if user == self.bot.user:
+            return
+        self._spawn(self._mirror_reaction_removal(reaction))
+
+    async def _mirror_reaction_removal(self, reaction: discord.Reaction) -> None:
+        channel = reaction.message.channel
+        try:
+            message = await channel.fetch_message(reaction.message.id)
+        except discord.HTTPException as exc:
+            logging.info("Cannot fetch message for reaction removal: %s", exc)
+            return
+        found = next(
+            (item for item in message.reactions if str(item.emoji) == str(reaction.emoji)),
+            None,
+        )
+        users = [user async for user in found.users()] if found is not None else []
+        if should_remove_reaction([user.id for user in users], self.bot.user.id):
+            self._suppress_removal(message.id, reaction.emoji)
+            try:
+                await message.remove_reaction(reaction.emoji, channel.guild.me)
+            except discord.HTTPException as exc:
+                logging.info("Cannot remove own reaction from message %s: %s", message.id, exc)
+            await self._apply_reactions(message.id, reaction.emoji, remove=True)
+
+    @commands.Cog.listener()
+    async def on_reaction_clear(self, message: discord.Message, reactions):
+        for reaction in reactions:
+            if self._is_mirrored_removal(message.id, reaction.emoji):
+                continue
+            self._spawn(self._apply_reactions(message.id, reaction.emoji, remove=True))
+
+    @commands.Cog.listener()
+    async def on_reaction_clear_emoji(self, reaction: discord.Reaction):
+        if self._is_mirrored_removal(reaction.message.id, reaction.emoji):
+            return
+        self._spawn(self._apply_reactions(reaction.message.id, reaction.emoji, remove=True))
 
     @app_commands.command(
         name="add_translation_channel",
@@ -288,35 +538,21 @@ class TranslationCog(commands.Cog):
         channel: discord.TextChannel,
         language: str,
     ):
+        if not is_valid_language(language):
+            await interaction.response.send_message(f"Unknown language: {language}", ephemeral=True)
+            return
         async with async_session() as session:
-            try:
-                guild = await guild_repository.get_guild_by_id(
-                    session=session, id=interaction.guild_id
-                )
-                if not guild:
-                    # not sure if it's better to add it to database or raise custom exception GuildNotFound
-                    guild = GuildModel(
-                        id=interaction.guild_id, name=interaction.guild.name
-                    )
-                    await guild_repository.add_guild(guild)
-                    await session.flush()
-
-                translation_channel = TranslationChannelModel(
-                    id=channel.id, language=language, guild_id=guild.id
-                )
-
-                await translation_channel_repository.add_translation_channel(
-                    session=session, new_translation_channel=translation_channel
-                )
-                await interaction.response.send_message(
-                    f"{channel.mention} added as a translation channel for `{language}`"
-                )
-
-            except Exception as e:
-                await session.rollback()
-                await interaction.response.send_message(
-                    f"Failed to add channel: {e}", ephemeral=True
-                )
+            guild = await guild_repository.get_guild_by_id(session, interaction.guild_id)
+            if guild is None:
+                guild = GuildModel(id=interaction.guild_id, name=interaction.guild.name)
+                await guild_repository.add_guild(session, guild)
+            await translation_channel_repository.upsert_translation_channel(
+                session, channel.id, guild.id, language
+            )
+            await session.commit()
+        await interaction.response.send_message(
+            f"{channel.mention} added as a translation channel for `{language}`"
+        )
 
 
 async def setup(bot: commands.Bot):
