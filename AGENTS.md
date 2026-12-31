@@ -4,7 +4,7 @@ This project follows the workspace process in [`../readme/CONVENTIONS.md`](../re
 
 ## Deviations and host settings
 
-- The public repository still has no branch protection, secret scanning, or dependency alerts. `main` accepts merge commits and rebase merges, and merged branches are not deleted automatically. The owner must enable branch protection with required CI and one approval, allow only squash merges, delete branches after merge, and turn on secret scanning and dependency alerts.
+- `main` is protected: pull requests with passing `quality` and `migrations` checks are required, linear history and conversation resolution are enforced, only squash merges are allowed, merged branches are deleted, and force pushes and deletions are blocked. Required approvals is 0 under the solo-project exception; raise it once another maintainer exists. Secret scanning, push protection, Dependabot alerts, and automated security fixes are enabled.
 - The optional `impldocs/` standard from [`../readme/IMPLEMENTATION_NOTES.md`](../readme/IMPLEMENTATION_NOTES.md) is not adopted.
 - Deployment follows [`../readme/DEPLOYMENT.md`](../readme/DEPLOYMENT.md). The compose services build the container `DATABASE_URL` from `POSTGRES_*`; the plain `DATABASE_URL` is for host runs.
 
