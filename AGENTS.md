@@ -4,7 +4,8 @@ This project follows the workspace process in [`../readme/CONVENTIONS.md`](../re
 
 ## Deviations and host settings
 
-- The public repository still has no branch protection, secret scanning, or dependency alerts. The owner must enable all three on the host.
+- The public repository still has no branch protection, secret scanning, or dependency alerts. `main` accepts merge commits and rebase merges, and merged branches are not deleted automatically. The owner must enable branch protection with required CI and one approval, allow only squash merges, delete branches after merge, and turn on secret scanning and dependency alerts.
+- The optional `impldocs/` standard from [`../readme/IMPLEMENTATION_NOTES.md`](../readme/IMPLEMENTATION_NOTES.md) is not adopted.
 - Deployment follows [`../readme/DEPLOYMENT.md`](../readme/DEPLOYMENT.md). The compose services build the container `DATABASE_URL` from `POSTGRES_*`; the plain `DATABASE_URL` is for host runs.
 
 ## Stack
@@ -33,3 +34,7 @@ CI runs `ruff check .`, `pytest`, and the migration upgrade and downgrade checks
 ## Risky paths
 
 Never put real tokens in code, tests, fixtures, or docs. Do not run Alembic against a database that holds data you need without a backup. Sessions and channel config live in Postgres; treat them as user data.
+
+## Skills
+
+This repository has no project-local skills. Use the workspace guide for shared process.
